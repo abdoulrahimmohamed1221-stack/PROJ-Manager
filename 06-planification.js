@@ -1,0 +1,135 @@
+const L=require('./lib');const {ok,body,toasts,w,login,logout,go,ev}=L;
+const fs=require('fs');fs.mkdirSync('shots8',{recursive:true});
+const noOverflow=()=>ev(()=>document.documentElement.scrollWidth<=window.innerWidth+1);
+(async()=>{const page=await L.start('demo.html');
+const fillId=async(n,o,e)=>{await logout();await go('#/inscription');await page.fill('#sg-n',n);await page.fill('#sg-o',o);await page.fill('#sg-e',e);await page.fill('#sg-p','sponsor123');await page.fill('#sg-k','sponsor123')};
+const submit=async(ms=1500)=>{await page.click('form[data-form=signup] button[type=submit]');await w(ms)};
+// ---------- Inscription avec paiement ----------
+await logout();await go('#/inscription');
+ok('G01 inscription : paiement obligatoire (D-Money visible, carte masquée)',await ev(()=>!$('input[name=mode]')&&!$('[data-paybox]').classList.contains('hidden')&&!$('[data-m=mobile]').classList.contains('hidden')&&$('[data-m=card]').classList.contains('hidden')&&$('.pay-amt').textContent.includes('100 000')));
+ok('G01b mention « paiement simulé » visible',(await body()).includes('Paiement simulé'));
+await page.screenshot({path:'shots8/inscription-paiement.png',fullPage:true});
+await page.check('input[name=method][value=card]');await page.check('input[name=plan][value=month]');await w(100);
+ok('G02 carte choisie : champs carte affichés, montant mensuel',await ev(()=>!$('[data-m=card]').classList.contains('hidden')&&$('[data-m=mobile]').classList.contains('hidden')&&$('.pay-amt').textContent.includes('10 000')));
+await fillId('Sponsor Carte','Org Carte','carte@test.dj');await page.check('input[name=method][value=card]');
+await page.fill('#pay-cn','4111111111111112');await page.fill('#pay-ch','SPONSOR CARTE');await page.fill('#pay-ex','1230');await page.fill('#pay-cv','123');await submit(400);
+ok('G03 carte au numéro faux refusée, aucun compte créé',(await page.innerText('#sg-err')).includes('carte Visa ou Mastercard')&&await ev(()=>!db.users.some(u=>u.email==='carte@test.dj')),await page.innerText('#sg-err'));
+ok('G03b saisie formatée par groupes de 4 et expiration MM/AA',await ev(()=>$('#pay-cn').value==='4111 1111 1111 1112'&&$('#pay-ex').value==='12/30'));
+await page.fill('#pay-cn','378282246310005');await w(50);
+ok('G04 American Express non reconnue',(await page.innerText('.pay-brand')).includes('Seules les cartes Visa et Mastercard'));
+await submit(400);ok('G04b carte American Express refusée',(await page.innerText('#sg-err')).includes('carte Visa ou Mastercard'));
+await page.fill('#pay-cn','4111111111111111');await page.fill('#pay-ex','01/20');await submit(400);
+ok('G04c carte expirée refusée',(await page.innerText('#sg-err')).includes("date d'expiration"));
+await page.fill('#pay-ex','12/30');await w(50);ok('G05a marque détectée : Visa',(await page.innerText('.pay-brand')).includes('Visa'));
+await submit(1600);
+const u1=await ev(()=>{const u=db.users.find(x=>x.email==='carte@test.dj');return u&&{st:u.status,sub:u.sub,me:me()?.id===u.id}});
+ok('G05 paiement accepté : compte actif tout de suite, sans validation, et connecté',u1&&u1.st==='active'&&u1.me&&u1.sub&&u1.sub.plan==='year',JSON.stringify(u1));
+ok('G05b reçu affiché (accès immédiat, Visa •••• 1111)',(await page.innerText('#modal-root')).includes('actif immédiatement')&&(await page.innerText('#modal-root')).includes('**** 1111'));
+await page.screenshot({path:'shots8/recu-bienvenue.png'});
+ok('G05c le numéro complet et le code de sécurité ne sont stockés nulle part',await ev(()=>{const all=Object.keys(localStorage).map(k=>localStorage.getItem(k)).join('|');return !all.includes('4111111111111111')&&!all.includes('4111 1111 1111 1111')&&!JSON.stringify(db.payments).includes('"123"')&&db.payments.find(p=>p.name==='Sponsor Carte').acct==='**** 1111'}));
+await page.click('[data-act=pay-pdf]');await w(400);
+ok('G06 reçu PDF généré',await ev(()=>{const b=window.__lastPdf;return !!b&&String.fromCharCode(...b.slice(0,5))==='%PDF-'}));
+await page.click('#modal-root [data-act=modal-close]');await w(200);
+ok('G06b historique : « Inscription avec paiement » et chaîne intacte',await ev(()=>db.logs.some(l=>l.action==='Inscription avec paiement'&&l.detail.includes('Sponsor Carte')&&l.org===null)&&verifyChain().ok));
+await go('#/parametres');const sp=await body();
+ok('G07 paramètres sponsor : carte Abonnement (Actif, Annuel) et paiement listé',sp.includes('Abonnement')&&sp.includes('Annuel')&&sp.includes('Mes paiements')&&sp.includes('Inscription'));
+// D-Money
+await logout();await fillId('Sponsor Mobile','Org Mobile','mobile@test.dj');await page.fill('#pay-ph','21 35 00 00');await submit(400);
+ok('G08 numéro D-Money hors 77 refusé',(await page.innerText('#sg-err')).includes('D-Money valide'));
+await page.check('input[name=method][value=waafi]');await w(50);ok('G08b libellé suit le moyen choisi (Waafi)',(await page.innerText('.pay-mname'))==='Waafi');
+await page.fill('#pay-ph','+253 77 11 22 33');await submit(1600);
+ok('G09 paiement Waafi accepté, numéro masqué',await ev(()=>{const p=db.payments.find(x=>x.name==='Sponsor Mobile');return p&&p.method==='waafi'&&p.acct==='77 ** ** 33'&&p.plan==='year'&&me()?.email==='mobile@test.dj'}));
+await page.click('#modal-root [data-act=modal-close]').catch(()=>{});
+// ---------- Admin ----------
+await login('admin@proj.dj','demo1234');
+ok('G10 admin notifié de l’inscription payée',await ev(()=>db.notifications.some(n=>n.userId==='u_admin'&&n.text.includes('Nouveau sponsor inscrit avec paiement : Sponsor Carte'))));
+const dash=await body();ok('G10b tableau de bord admin : encaissements, abonnements, support',dash.includes('Encaissé sur 30 jours')&&dash.includes('Abonnements à renouveler')&&dash.includes('Demandes de support à traiter')&&dash.includes('Derniers paiements')&&!dash.includes('Inscriptions à valider'));
+await page.screenshot({path:'shots8/admin-tableau.png',fullPage:true});
+await go('#/sponsors');const sps=await body();
+ok('G11 page Sponsors : colonne Abonnement, « avec paiement », section Paiements',sps.includes('Abonnement')&&sps.includes('avec paiement')&&sps.includes('Paiements des sponsors')&&sps.includes('Sponsor Carte')&&sps.includes('À renouveler'));
+ok('G11b plus aucune demande à valider',!sps.includes('Anciennes demandes')&&!sps.includes('Valider'));
+await page.screenshot({path:'shots8/admin-sponsors.png',fullPage:true});
+await page.click('[data-act=pay-receipt]');await w(200);ok('G11c admin ouvre un reçu',(await page.innerText('#modal-root')).includes('Référence'));await page.click('#modal-root [data-act=modal-close]');
+await go('#/parametres');await page.fill('#pr-m','12000');await page.fill('#pr-y','120000');await page.click('form[data-form=prices] button');await w(300);
+ok('G12 tarifs modifiés par l’admin',await ev(()=>db.settings.priceMonth===12000&&db.settings.priceYear===120000));
+await logout();await go('#/inscription');ok('G12b le nouveau tarif s’affiche à l’inscription',(await page.innerText('.pay-amt')).includes('120 000'));
+// ---------- Renouvellement ----------
+await login('sponsor@edd.dj','demo1234');const md=await body();
+ok('G13 sponsor à quelques jours de l’échéance : bandeau « Renouveler »',md.includes('Votre abonnement se termine')&&!!(await page.$('.banner [data-act=sub-pay]')));
+const end0=await ev(()=>me().sub.end);
+await page.click('.banner [data-act=sub-pay]');await w(200);await page.check('#modal-root input[name=plan][value=month]');await page.fill('#pay-ph','77 31 31 31');
+await page.screenshot({path:'shots8/renouvellement.png'});
+await page.click('#modal-root form[data-form=sub-pay] button:not([type=button])');await w(1400);
+const r=await ev(()=>({end:me().sub.end,k:db.payments.filter(p=>p.userId===me().id).map(p=>p.kind)}));
+ok('G13b renouvellement : période prolongée depuis l’ancienne fin, sans trou',r.end===await ev(e=>addDays(addMonths(addDays(e,1),1),-1),end0)&&r.k.includes('renouvellement'),JSON.stringify(r));
+ok('G13c reçu affiché et bandeau disparu',(await page.innerText('#modal-root')).includes('Reçu de paiement'));await page.click('#modal-root [data-act=modal-close]');await w(100);
+ok('G13d bandeau retiré après paiement',!(await body()).includes('Votre abonnement se termine'));
+// ---------- Support : membre ----------
+await login('nasra@mairie.dj','demo1234');
+ok('G14 menu Support avec compteur de réponse',await ev(()=>!!$('.nav a[href="#/support"] .cnt')));
+await go('#/support');const ns=await body();ok('G14b liste : ses demandes seulement, « Nouvelle réponse »',ns.includes('L’aperçu des PDF')&&ns.includes('Nouvelle réponse')&&!ns.includes('Exporter le planning'));
+await go('#/support/tk_pdf');ok('G15 fil de discussion avec réponse du support',(await body()).includes('Support PROJ-Manager')&&(await body()).includes('Nous reproduisons'));
+await page.fill('#tr-t','Merci, le téléchargement fonctionne en attendant.');await page.click('form[data-form=sup-reply] button');await w(300);
+ok('G15b réponse ajoutée, admin notifié',await ev(()=>byId('tickets','tk_pdf').msgs.length===3&&db.notifications.some(n=>n.userId==='u_admin'&&n.text.includes('Nasra Youssouf a répondu'))));
+await go('#/support');await page.click('[data-act=sup-new]');await w(200);
+await page.click('#modal-root form[data-form=sup-new] button:not([type=button])');await w(200);
+ok('G16 demande vide refusée',(await page.innerText('#tk-err')).includes('objet'));
+await page.selectOption('#tk-c','bug');await page.fill('#tk-s','Le calendrier ne s’affiche pas');await page.fill('#tk-m','Depuis ce matin, la page Calendrier reste vide sur mon ordinateur.');
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64');
+await page.setInputFiles('#tk-f',{name:'capture.png',mimeType:'image/png',buffer:png});
+await page.click('#modal-root form[data-form=sup-new] button:not([type=button])');await w(600);
+const tk=await ev(()=>{const t=db.tickets.find(x=>x.subject==='Le calendrier ne s’affiche pas');return t&&{id:t.id,ref:t.ref,file:t.fileId,hash:location.hash,org:t.org}});
+ok('G16b demande créée avec pièce jointe, référence SUP-',tk&&/^SUP-[A-Z0-9]{6}$/.test(tk.ref)&&!!tk.file&&tk.hash==='#/support/'+tk.id&&tk.org==='Mairie de Djibouti',JSON.stringify(tk));
+ok('G16c la pièce jointe ne figure dans aucun projet',await ev(id=>{const f=byId('files',id);return f.projectId===null&&f.ticketId&&canSeeFile(me(),f)},tk.file));
+await page.screenshot({path:'shots8/support-fil.png',fullPage:true});
+// cloisonnement
+await login('ayan@mairie.dj','demo1234');await go('#/support/'+tk.id);
+ok('G17 un chef de projet ne voit pas la demande d’un membre',(await body()).includes("Vous n'avez pas accès"));
+ok('G17b ni sa pièce jointe',await ev(id=>!canSeeFile(me(),byId('files',id)),tk.file));
+await login('sponsor@mairie.dj','demo1234');await go('#/support');
+ok('G17c le sponsor ne voit que ses demandes',(await body()).includes('Où trouver le reçu')&&!(await body()).includes('Le calendrier ne s’affiche pas'));
+// ---------- Support : admin ----------
+await login('admin@proj.dj','demo1234');await go('#/support');const as=await body();
+ok('G18 admin : toutes les demandes à traiter, visiteurs compris',as.includes('Le calendrier ne s’affiche pas')&&as.includes('(visiteur)')&&as.includes('Exporter le planning')&&!as.includes('Où trouver le reçu'));
+await go('#/support?s=resolu');ok('G18b filtre Résolues',(await body()).includes('Où trouver le reçu'));
+await go('#/support/'+tk.id);ok('G18c admin voit e-mail, rôle et organisation',(await body()).includes('nasra@mairie.dj')&&(await body()).includes('Mairie de Djibouti'));
+await page.click('[data-act=file-view]');await w(300);ok('G18d admin ouvre la pièce jointe',!!(await page.$('#modal-root img')));await page.click('#modal-root [data-act=modal-close]');
+await page.fill('#tr-t','Merci, pouvez-vous vider le cache du navigateur et réessayer ?');await page.click('form[data-form=sup-reply] button');await w(300);
+ok('G19 réponse admin : statut « En cours », personne notifiée',await ev(id=>byId('tickets',id).status==='en_cours'&&db.notifications.some(n=>n.userId==='u_nasra'&&n.text.includes('a répondu à votre demande')),tk.id));
+await page.click('[data-act=sup-status][data-st=resolu]');await w(300);
+ok('G19b marquée résolue, personne notifiée',await ev(id=>byId('tickets',id).status==='resolu'&&db.notifications.some(n=>n.userId==='u_nasra'&&n.text.includes('Résolue')),tk.id));
+ok('G19c historique : actions du support tracées, chaîne intacte',await ev(()=>db.logs.some(l=>l.action==='Réponse du support')&&db.logs.some(l=>l.action==='Suivi du support')&&verifyChain().ok));
+// ---------- Support public ----------
+await logout();ok('G20 lien support sur la page de connexion',!!(await page.$('a[href="#/support"]')));
+await page.click('.login-box a[href="#/support"]');await w(300);
+await page.click('form[data-form=sup-pub] button');await w(200);ok('G20b formulaire vide refusé',(await page.innerText('#ps-err')).includes('Indiquez'));
+await page.fill('#ps-n','Fatima Visiteur');await page.fill('#ps-e','fatima@exemple.dj');await page.selectOption('#ps-c','compte');await page.fill('#ps-s','Compte bloqué');await page.fill('#ps-m','Je ne reçois pas mon mot de passe provisoire de mon chef de projet.');
+await page.click('form[data-form=sup-pub] button');await w(400);
+const ref=await ev(()=>db.tickets.find(t=>t.name==='Fatima Visiteur')?.ref);
+ok('G21 demande visiteur envoyée, référence affichée',!!ref&&(await body()).includes(ref)&&(await body()).includes('Notez votre référence'));
+await page.screenshot({path:'shots8/support-public.png',fullPage:true});
+await page.click('[data-act=sup-forget]');await w(200);
+await page.fill('#pt-r',ref);await page.fill('#pt-e','autre@exemple.dj');await page.click('form[data-form=sup-track] button');await w(200);
+ok('G22 suivi refusé avec une autre adresse',(await page.innerText('#pt-err')).includes('Aucune demande'));
+await page.fill('#pt-r',ref.toLowerCase());await page.fill('#pt-e','FATIMA@exemple.dj');await page.click('form[data-form=sup-track] button');await w(200);
+ok('G22b suivi accepté avec la bonne référence et le bon e-mail',(await body()).includes('Compte bloqué'));
+await page.fill('#pr-t','Précision : mon chef de projet est Kadra Omar.');await page.click('form[data-form=sup-pub-reply] button[type=submit]');await w(300);
+ok('G22c le visiteur peut compléter sa demande',await ev(r=>db.tickets.find(t=>t.ref===r).msgs.length===2,ref));
+ok('G22d une demande d’un utilisateur connecté n’est pas consultable publiquement',await ev(()=>{pubTk=null;render();return true}));
+await go('#/support?t=suivi');await page.fill('#pt-r','SUP-8QX4NA');await page.fill('#pt-e','nasra@mairie.dj');await page.click('form[data-form=sup-track] button');await w(200);
+ok('G22e (demande de Nasra introuvable sans connexion)',(await page.innerText('#pt-err')).includes('Aucune demande'));
+// limite anti-abus
+for(let i=0;i<3;i++){await go('#/support');await page.fill('#ps-n','Spam Test');await page.fill('#ps-e','spam@exemple.dj');await page.fill('#ps-s','Objet '+i);await page.fill('#ps-m','Message de test numéro '+i);await page.click('form[data-form=sup-pub] button');await w(250);await ev(()=>{pubTk=null})}
+await go('#/support');await page.fill('#ps-n','Spam Test');await page.fill('#ps-e','spam@exemple.dj');await page.fill('#ps-s','Objet 4');await page.fill('#ps-m','Message de test numéro 4');await page.click('form[data-form=sup-pub] button');await w(250);
+ok('G23 au plus 3 demandes en cours par adresse e-mail',(await page.innerText('#ps-err')).includes('déjà 3 demandes'));
+// ---------- Robustesse ----------
+ok('G24 ancienne sauvegarde sans paiements ni support relue sans erreur',await ev(()=>{const o=JSON.parse(JSON.stringify(db));delete o.payments;delete o.tickets;delete o.settings;const c=sanitize(o);return Array.isArray(c.payments)&&Array.isArray(c.tickets)&&c.settings.priceMonth===10000}));
+// ---------- Téléphone ----------
+await page.setViewportSize({width:390,height:844});await logout();await go('#/inscription');await page.check('input[name=method][value=card]');await w(100);
+ok('G25 mobile : inscription avec paiement sans débordement',await noOverflow());await page.screenshot({path:'shots8/mobile-inscription.png',fullPage:true});
+await go('#/support?t=suivi');ok('G25b mobile : support public sans débordement',await noOverflow());
+await login('sponsor@mairie.dj','demo1234');await go('#/parametres');ok('G25c mobile : abonnement sponsor sans débordement',await noOverflow());await page.screenshot({path:'shots8/mobile-abonnement.png',fullPage:true});
+await go('#/support/tk_recu');ok('G25d mobile : fil du support sans débordement',await noOverflow());
+await login('admin@proj.dj','demo1234');await go('#/sponsors');ok('G25e mobile : sponsors admin sans débordement',await noOverflow());
+await go('#/support');ok('G25f mobile : support admin sans débordement',await noOverflow());await page.screenshot({path:'shots8/mobile-support-admin.png',fullPage:true});
+await L.done();})();

@@ -1,0 +1,3 @@
+// Lance les autotests intégrés (fonction selfTests) de l'application et de la démonstration
+const {chromium}=require('playwright');(async()=>{const b=await chromium.launch();for(const f of ['tests/fixtures/app-vierge.html','demo/index.html']){const pg=await b.newPage();const errs=[];pg.on('pageerror',e=>errs.push(e.message));await pg.goto('file://'+require('path').resolve(__dirname,'..',f));await pg.waitForTimeout(1200);
+const r=await pg.evaluate(()=>{const r=selfTests();return {n:r.length,ok:r.filter(x=>x.ok).length,bad:r.filter(x=>!x.ok).map(x=>x.g+': '+x.n+(x.err?' ['+x.err+']':''))}});console.log(f,JSON.stringify(r),errs.join('|'))}await b.close()})();
