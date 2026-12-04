@@ -1,0 +1,14 @@
+{
+  "name": "proj-manager",
+  "version": "1.0.0",
+  "description": "PROJ-Manager : application web de gestion de projets informatiques (Université de Djibouti, Licence 3 Informatique)",
+  "private": true,
+  "scripts": {
+    "test": "node tests/run-all.js",
+    "deploy": "firebase deploy"
+  },
+  "devDependencies": {
+    "playwright": "^1.47.0"
+  },
+  "license": "MIT"
+}
